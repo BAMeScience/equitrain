@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "setuptools>=61.0.0",
+    "setuptools>=77",
     "setuptools-scm>=8.0",
     "wheel",
 ]
@@ -23,10 +23,10 @@ maintainers = [
 readme = "README.md"
 requires-python = ">=3.10"
 keywords = ["MLIP", "machine learning", "materials"]
-license = { file = "LICENSE" }
+license = "MIT AND LicenseRef-ASL"
+license-files = ["LICENSE", "equitrain/models/grace/LICENSE.md"]
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent"
 ]
 dependencies = [
@@ -49,7 +49,8 @@ dev = [
 docu = [
   "mkdocs",
   "mkdocs-material",
-  "pymdown-extensions",
+  # PyMdown 12.2 changes the highlighter API used by mkdocstrings on Python 3.10.
+  "pymdown-extensions<12.2",
   "mkdocs-click",
   "mkdocstrings[python]",
   "torch>=2.0.0",
@@ -65,7 +66,7 @@ jax = [
   "jaxlib>=0.4",
   "flax",
   "jraph",
-    "optax",
+  "optax",
 ]
 ani = [
   "torch>=2.0.0",

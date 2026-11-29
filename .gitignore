@@ -26,6 +26,7 @@ _version.py
 .*_cache/
 
 # distribution
+build/
 dist/
 
 grace-tensorpotential/

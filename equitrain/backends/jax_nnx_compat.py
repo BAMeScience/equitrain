@@ -3,8 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from flax.core import FrozenDict
-
 try:  # pragma: no cover - optional dependency
     from mace_jax.nnx_config import ConfigDict as _MaceConfigDict
     from mace_jax.nnx_config import ConfigVar as _MaceConfigVar
@@ -36,14 +34,22 @@ def state_to_pure_dict(state: Any) -> dict[str, Any]:
 
     from flax import nnx
 
+    def _variable_value(value: Any) -> Any:
+        """Return an NNX variable value across supported Flax releases."""
+        # Flax <= 0.11 exposed get_value(); Flax 0.12 removed it in favor of
+        # the public value property. Do not access raw_value, which is an
+        # implementation detail and bypasses variable metadata.
+        getter = getattr(value, 'get_value', None)
+        return getter() if callable(getter) else value.value
+
     def _extract(value: Any) -> Any:
         if _MaceConfigVar is not None and isinstance(value, _MaceConfigVar):
-            config_val = value.get_value()
+            config_val = _variable_value(value)
             if isinstance(config_val, dict) and not is_config_dict(config_val):
                 return _make_config_dict(config_val)
             return config_val
         if isinstance(value, nnx.Variable):
-            return value.get_value()
+            return _variable_value(value)
         return value
 
     return nnx.to_pure_dict(state, extract_fn=_extract)
@@ -130,12 +136,13 @@ def _restore_template_types(template: Any, values: Any) -> Any:
 
     value_items = _mapping_items(values)
     if isinstance(template, Mapping) and value_items is not None:
-        restored = {
-            resolved_key: _restore_template_types(template.get(resolved_key), val)
-            for key, val in value_items
-            for resolved_key in (_resolve_mapping_key(template, key),)
-        }
-        return FrozenDict(restored) if isinstance(template, FrozenDict) else restored
+        return type(template)(
+            {
+                resolved_key: _restore_template_types(template.get(resolved_key), val)
+                for key, val in value_items
+                for resolved_key in (_resolve_mapping_key(template, key),)
+            }
+        )
 
     if isinstance(template, tuple) and hasattr(template, '_fields'):
         if isinstance(values, tuple | list):

@@ -140,6 +140,38 @@ Here `torch_native` is a local `Grace1L` instance, or the `.model` of a
 `GraceWrapper`. Conversion uses model parameters already in memory and performs
 no downloads. JAX computation and training do not import Torch.
 
+## GPU execution
+
+Install GPU-enabled runtimes using the upstream
+[PyTorch](https://pytorch.org/get-started/locally/) and
+[JAX](https://docs.jax.dev/en/latest/installation.html#nvidia-gpu) installation
+instructions. Installing Equitrain's extras alone does not replace an existing
+CPU-only Torch installation. Check device access before launching a run:
+
+```bash
+python -c "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"
+python -c "import jax; print(jax.devices('gpu'))"
+```
+
+Select the allocated GPU with `CUDA_VISIBLE_DEVICES`. For Torch, Equitrain's
+Accelerate runtime selects CUDA automatically; unset `ACCELERATE_USE_CPU` if it
+was set for a CPU run. For JAX, add `--jax-platform gpu` to the training command
+and unset a CPU-only `JAX_PLATFORMS` setting. An empty `CUDA_VISIBLE_DEVICES`
+hides all GPUs. For example:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 equitrain \
+  --backend jax --jax-platform gpu --model-wrapper grace \
+  --model runs/grace-jax-initial \
+  --train-file data/train.h5 --valid-file data/valid.h5 \
+  --output-dir runs/grace-jax-gpu --epochs 10 \
+  --batch-max-edges 2048 --num-workers 0 \
+  --dtype float64 --energy-weight 1 --forces-weight 1 --stress-weight 0
+```
+
+The example uses float64; select `--dtype float32` to try single precision.
+Adjust the graph budget and model size for a representative throughput comparison.
+
 ## Validation
 
 The mandatory tests use small local models:
