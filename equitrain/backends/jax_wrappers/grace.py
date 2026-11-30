@@ -9,20 +9,21 @@ import jax.numpy as jnp
 import numpy as np
 
 from equitrain.data.atomic import AtomicNumberTable
-from equitrain.models.grace import GraceConfig, JaxGrace1L
+from equitrain.models.grace.config import parse_config
+from equitrain.models.grace.jax_model import JaxGrace1L, make_jax_model
 
 
 def _architecture(config):
     metadata = {'model_wrapper', 'wrapper', 'wrapper_name'}
-    return GraceConfig(
-        **{key: value for key, value in config.items() if key not in metadata}
+    return parse_config(
+        {key: value for key, value in config.items() if key not in metadata}
     )
 
 
 class GraceWrapper:
     def __init__(self, *, module, config, compute_force=False, compute_stress=False):
         if not isinstance(module, JaxGrace1L):
-            raise TypeError('JAX GraceWrapper requires a native JaxGrace1L module.')
+            raise TypeError('JAX GraceWrapper requires a native JAX GRACE module.')
         if _architecture(config) != module.config:
             raise ValueError('GRACE bundle configuration does not match the module.')
         self.module = module
@@ -166,7 +167,7 @@ class GraceWrapper:
 
 
 def build_module(config):
-    module = JaxGrace1L(_architecture(config))
+    module = make_jax_model(_architecture(config))
     dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
     return module, module.init(jax.random.key(0), dtype)
 

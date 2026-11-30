@@ -1,6 +1,6 @@
-"""Native Torch GRACE-1L adaptation, 2026-11-18.
+"""Native Torch GRACE one- and two-layer adaptations.
 
-Reference: tensorpotential GRACE_1LAYER_v2_25 by Anton Bochkarev and
+Reference: TensorPotential v2_25 presets by Anton Bochkarev and
 Yury Lysogorskiy. Academic Software Licence; see LICENSE.md.
 """
 
@@ -12,9 +12,10 @@ from dataclasses import asdict
 import torch
 from torch import nn
 
-from .config import GraceConfig
+from .config import Grace2LConfig, GraceConfig, parse_config
 from .layers import (
     MLP,
+    EquivariantReduce,
     NormalizedLinear,
     RightToLeft,
     ScalarReduce,
@@ -25,7 +26,23 @@ from .layers import (
 from .topology import angular_tables, uncoupled_meta
 
 
-class Grace1L(nn.Module):
+class GraceModel(nn.Module):
+    @classmethod
+    def from_json(cls, path):
+        with open(path) as handle:
+            return cls(json.load(handle))
+
+    def save_config(self, path):
+        """Write architecture settings; weights are saved through Torch/Equitrain."""
+        with open(path, 'w') as handle:
+            json.dump(asdict(self.config), handle, indent=2)
+            handle.write('\n')
+
+    def forward(self, bond_vectors, species, centers, neighbors):
+        return self.features(bond_vectors, species, centers, neighbors)['atomic_energy']
+
+
+class Grace1L(GraceModel):
     """Trainable GRACE-1L with native Torch forward and higher derivatives.
 
     No upstream package is imported. Static angular tables preserve reference
@@ -84,17 +101,6 @@ class Grace1L(nn.Module):
         self.readout = MLP([c.n_mlp_dens, *c.readout_hidden, 1])
         self.trainable_shift = nn.Parameter(torch.zeros(n_types))
 
-    @classmethod
-    def from_json(cls, path):
-        with open(path) as handle:
-            return cls(GraceConfig(**json.load(handle)))
-
-    def save_config(self, path):
-        """Write architecture settings; weights are saved through Torch/Equitrain."""
-        with open(path, 'w') as handle:
-            json.dump(asdict(self.config), handle, indent=2)
-            handle.write('\n')
-
     def features(self, bond_vectors, species, centers, neighbors):
         """Return named intermediates for reference comparisons and diagnostics.
 
@@ -139,5 +145,121 @@ class Grace1L(nn.Module):
         )
         return values
 
-    def forward(self, bond_vectors, species, centers, neighbors):
-        return self.features(bond_vectors, species, centers, neighbors)['atomic_energy']
+
+class Grace2L(GraceModel):
+    """Native GRACE_2LAYER_v2_25 with an equivariant neighbor indicator."""
+
+    def __init__(self, config):
+        super().__init__()
+        from .two_layer import TwoLayerLayout
+
+        c = self.config = (
+            config if isinstance(config, Grace2LConfig) else Grace2LConfig(**config)
+        )
+        layout = TwoLayerLayout(c)
+        types = len(c.atomic_numbers)
+        self.register_buffer('atomic_numbers', torch.tensor(c.atomic_numbers))
+        self.register_buffer(
+            'atomic_energies', torch.tensor(c.atomic_energies, dtype=torch.float64)
+        )
+        self.register_buffer('cutoff', torch.tensor(c.r_max, dtype=torch.float64))
+        self.register_buffer(
+            'l_tile', torch.tensor([row[0] for row in uncoupled_meta(c.lmax[0])])
+        )
+        self.embedding = nn.Parameter(torch.randn(types, c.embedding_size))
+        self.projections = nn.ModuleList(
+            NormalizedLinear(c.embedding_size, width) for width in c.n_rad_max
+        )
+        self.radials = nn.ModuleList(
+            MLP([c.n_rad_base, *c.radial_hidden, width * (c.lmax[0] + 1)])
+            for width in c.n_rad_max
+        )
+        self.mixers = nn.ModuleDict(
+            {
+                k: RightToLeft(left, right, n, n, n)
+                for k, (left, right, n) in layout.mixes.items()
+            }
+        )
+        self.products = nn.ModuleDict(
+            {k: TensorProduct(t) for k, t in layout.tables.items()}
+        )
+        self.reductions = nn.ModuleDict(
+            {
+                name: nn.ModuleDict(
+                    {
+                        src: EquivariantReduce(indices, n, m, types if typed else 0)
+                        for src, (indices, n, m, typed) in specs.items()
+                    }
+                )
+                for name, specs in layout.reductions.items()
+            }
+        )
+        self.scales = nn.ParameterList(
+            nn.Parameter(torch.zeros(1, c.n_mlp_dens + i, 1)) for i in range(2)
+        )
+        self.readout = MLP([c.n_mlp_dens, *c.readout_hidden, 1], activation=torch.tanh)
+        self.trainable_shift = nn.Parameter(torch.zeros(types))
+
+    def features(self, bond_vectors, species, centers, neighbors):
+        from .two_layer import two_layer_features
+
+        c = self.config
+        squared = bond_vectors.square().sum(-1)
+        if torch.any(squared <= 0):
+            raise ValueError('GRACE requires nonzero bond lengths (overlapping atoms).')
+        distance = torch.sqrt(squared + 1e-10)
+        values = {
+            'RadialBasis': chebyshev_radial(
+                distance, self.cutoff, c.n_rad_base, c.cutoff_order
+            ),
+            'Y': spherical_harmonics(bond_vectors / distance[:, None], c.lmax[0]),
+        }
+
+        def radial(i, basis):
+            return self.radials[i](basis).reshape(
+                len(distance), c.n_rad_max[i], c.lmax[0] + 1
+            )[..., self.l_tile]
+
+        def aggregate(x):
+            return (
+                x.new_zeros((len(species), *x.shape[1:])).index_add(0, centers, x)
+                / c.avg_n_neigh
+            )
+
+        def reduce(name, values):
+            return sum(
+                op(values[src], species) for src, op in self.reductions[name].items()
+            )
+
+        def normalize(i, x):
+            part = x if i else x[:, 1:]
+            scaled = (
+                part
+                * torch.rsqrt(part.square().mean(1, keepdim=True) + 1e-10)
+                * self.scales[i]
+            )
+            return scaled if i else torch.cat((x[:, :1], scaled), dim=1)
+
+        return two_layer_features(
+            c,
+            values,
+            species,
+            neighbors,
+            self.embedding,
+            radial,
+            lambda i, z: self.projections[i](z),
+            aggregate,
+            lambda name, x, y: self.mixers[name](x, y),
+            lambda name, x, y: self.products[name](x, y),
+            reduce,
+            normalize,
+            self.readout,
+            self.atomic_energies.to(self.embedding.dtype)[species]
+            + self.trainable_shift[species],
+        )
+
+
+def load_json_model(path):
+    with open(path) as handle:
+        config = parse_config(json.load(handle))
+    return Grace2L(config) if isinstance(config, Grace2LConfig) else Grace1L(config)

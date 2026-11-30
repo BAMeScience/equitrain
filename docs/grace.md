@@ -1,7 +1,7 @@
-# Native GRACE-1L: Torch and JAX
+# Native GRACE-1L and GRACE-2L with Torch and JAX
 
 Equitrain includes native PyTorch and JAX implementations of the
-`GRACE_1LAYER_v2_25` architecture from the local TensorPotential 0.6.2.1
+`GRACE_1LAYER_v2_25` and `GRACE_2LAYER_v2_25` architectures from the local TensorPotential 0.6.2.1
 reference. Select `--backend torch` or `--backend jax` with `--model-wrapper grace`.
 TensorFlow and TensorPotential are not runtime dependencies. No pretrained
 weights are downloaded.
@@ -22,11 +22,28 @@ weights are downloaded.
 - JAX JIT and higher derivatives, with explicit masking of padded graphs,
   atoms, and bonds. The JAX implementation imports neither Torch nor TensorFlow.
 
-This initial implementation does not load upstream SavedModels, YAML models,
-or pretrained checkpoints. GRACE-2L/3L, alternate radial bases, pair-specific
+The native implementation does not load upstream SavedModels, YAML models,
+or pretrained checkpoints. GRACE-3L, alternate radial bases, pair-specific
 cutoffs, ZBL repulsion, uncertainty, and LAMMPS export are outside its supported
 scope. Unknown JSON fields fail instead of being silently ignored. GPU speed
 and distributed training have not yet been benchmarked.
+
+## Select the two-layer preset
+
+Use `resources/models/grace/small-2l.json` as the `--model` for Torch or the
+`--config` for JAX bundle initialization in the commands below. The JSON
+field `"preset": "GRACE_2LAYER_v2_25"` selects the two-layer architecture.
+Existing JSON files without a preset select GRACE-1L.
+
+In Python, construct `Grace2L` or `JaxGrace2L` with a `Grace2LConfig`.
+With only `atomic_numbers` supplied, its per-layer defaults are
+`lmax=(4, 3)`, `n_rad_max=(42, 32)`, and `prod_func_n_max=(42, 64)`.
+Each setting also accepts an integer to use in both layers. The first radial
+and product widths must match. The first layer builds an equivariant
+indicator up to `indicator_lmax` (default 3) through a 12-channel intermediate. The second layer couples each
+neighbor's indicator to the bond harmonics. The readout combines both scalar
+reductions through RMS normalization and a tanh MLP. The RMS scale parameters
+start at zero as in TensorPotential.
 
 ## Train from scratch with Torch
 
@@ -136,8 +153,11 @@ variables = jax_native.variables_from_torch(torch_native)
 save_bundle('grace-jax-local', jax_native.config, variables=variables)
 ```
 
-Here `torch_native` is a local `Grace1L` instance, or the `.model` of a
-`GraceWrapper`. Conversion uses model parameters already in memory and performs
+For the two-layer preset, use `JaxGrace2L(torch_native.config)` with the same
+conversion and save calls.
+
+Here `torch_native` is a local `Grace1L` or `Grace2L` instance. For a wrapped
+model, use `torch_native = wrapper.model`. Conversion uses model parameters already in memory and performs
 no downloads. JAX computation and training do not import Torch.
 
 ## GPU execution
@@ -207,13 +227,15 @@ do not establish the accuracy of a model trained on a particular dataset.
 
 ## Angular table provenance and license
 
-The fixed angular tables come from the upstream coupling generator with its
-legacy history ordering, normalization, and exclusion list. They are independent
+The fixed angular tables come from the upstream coupling generator with the
+reference history ordering, normalization, and exclusion lists for each product. They are independent
 of species, channel widths, and trained weights. Regenerate them with:
 
 ```bash
 python resources/models/grace/generate_couplings.py \
   grace-tensorpotential equitrain/models/grace/couplings.json
+python resources/models/grace/generate_two_layer.py \
+  grace-tensorpotential equitrain/models/grace/couplings_2l.json.gz
 ```
 
 Regeneration needs NumPy, pandas, and SymPy; training does not need pandas or

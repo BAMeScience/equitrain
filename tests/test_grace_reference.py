@@ -11,7 +11,7 @@ import pytest
 
 torch = pytest.importorskip('torch')
 
-from equitrain.models.grace import Grace1L, GraceConfig
+from equitrain.models.grace import Grace1L, Grace2L, Grace2LConfig, GraceConfig
 
 REFERENCE = os.environ.get('EQUITRAIN_GRACE_REFERENCE')
 pytestmark = pytest.mark.skipif(
@@ -34,16 +34,21 @@ def reference():
     return tf, constants, GRACE_1LAYER_v2_25
 
 
-def build_pair(reference, lmax, max_order):
+def build_pair(reference, lmax, max_order, two_layer=False):
     tf, _, preset = reference
-    c = GraceConfig(
+    config_type = Grace2LConfig if two_layer else GraceConfig
+    if two_layer:
+        from tensorpotential.potentials.presets import GRACE_2LAYER_v2_25 as preset
+    extra = {'indicator_lmax': min(lmax[0], 3)} if two_layer else {}
+    c = config_type(
         (8, 1),
         r_max=3.0,
         lmax=lmax,
+        **extra,
         max_order=max_order,
         n_rad_base=3,
         n_rad_max=3,
-        prod_func_n_max=4,
+        prod_func_n_max=(3, 4) if two_layer else 4,
         embedding_size=4,
         n_mlp_dens=3,
         avg_n_neigh=2.5,
@@ -51,11 +56,12 @@ def build_pair(reference, lmax, max_order):
         atomic_energies=(-1.0, -0.2),
     )
     torch.manual_seed(41)
-    native = Grace1L(c).double()
+    native = (Grace2L(c) if two_layer else Grace1L(c)).double()
     instructions = preset(
         element_map={'O': 0, 'H': 1},
         rcut=c.r_max,
         lmax=lmax,
+        **extra,
         max_order=max_order,
         n_rad_base=c.n_rad_base,
         n_rad_max=c.n_rad_max,
@@ -75,16 +81,30 @@ def build_pair(reference, lmax, max_order):
         pairs.append((variable, parameter))
 
     assign(instructions['Z'].w, native.embedding)
-    assign(instructions['A'].lin_transform.w, native.chemical_projection.weight)
-    for layer, native_layer in zip(
-        instructions['R'].layers, native.radial.layers, strict=True
-    ):
-        assign(layer.w, native_layer.weight)
+    projections = native.projections if two_layer else [native.chemical_projection]
+    radials = native.radials if two_layer else [native.radial]
+    for name, module in zip(('A', 'B0'), projections):
+        assign(instructions[name].lin_transform.w, module.weight)
+    for name, module in zip(('R', 'R1'), radials):
+        for layer, native_layer in zip(
+            instructions[name].layers, module.layers, strict=True
+        ):
+            assign(layer.w, native_layer.weight)
     for name, mixer in native.mixers.items():
         assign(instructions[name].w_left, mixer.weight_left)
         assign(instructions[name].w_right, mixer.weight_right)
-    for name, reducer in native.reducers.items():
-        assign(getattr(instructions['rho'], f'reducing_{name}'), reducer.weight)
+    if two_layer:
+        for name, reducers in native.reductions.items():
+            for src, reducer in reducers.items():
+                assign(getattr(instructions[name], f'reducing_{src}'), reducer.weight)
+        for name, scale in zip(('I_out_0_LN', 'I_1_LN'), native.scales, strict=True):
+            # Activate both readout paths to exercise all mixed derivatives.
+            with torch.no_grad():
+                scale.normal_()
+            assign(instructions[name].scale, scale)
+    else:
+        for name, reducer in native.reducers.items():
+            assign(getattr(instructions['rho'], f'reducing_{name}'), reducer.weight)
     readout = instructions['LinMLPOut2ScalarTarget'].mlp
     for i, layer in enumerate(native.readout.layers):
         assign(getattr(readout, f'layer{i}').w, layer.weight)
@@ -98,13 +118,18 @@ def build_pair(reference, lmax, max_order):
 
 @pytest.mark.parametrize(
     'lmax,max_order',
-    [(degree, 4) for degree in range(5)] + [(2, k) for k in range(1, 4)],
+    [(degree, 4) for degree in range(5)]
+    + [(2, k) for k in range(1, 4)]
+    + [((2, 1), k) for k in range(1, 5)]
+    + [((4, 3), 4), ((0, 0), 4)],
 )
 def test_reference_features_energy_derivatives_and_parameter_gradients(
     reference, lmax, max_order
 ):
     tf, constants, _ = reference
-    native, instructions, pairs = build_pair(reference, lmax, max_order)
+    native, instructions, pairs = build_pair(
+        reference, lmax, max_order, isinstance(lmax, tuple)
+    )
     positions = np.array([[0.2, 0.3, 0.4], [1.1, 0.4, 0.6], [0.4, 1.2, 0.7]])
     species = np.array([0, 1, 1], dtype=np.int32)
     centers = np.array([0, 0, 1, 1, 2, 2], dtype=np.int32)

@@ -28,15 +28,16 @@ class NormalizedLinear(nn.Module):
 
 
 class MLP(nn.Module):
-    def __init__(self, sizes):
+    def __init__(self, sizes, activation=F.silu):
         super().__init__()
+        self.activation = activation
         self.layers = nn.ModuleList(
             NormalizedLinear(a, b) for a, b in zip(sizes, sizes[1:])
         )
 
     def forward(self, x):
         for layer in self.layers[:-1]:
-            x = F.silu(layer(x))
+            x = getattr(self, 'activation', F.silu)(layer(x))
         return self.layers[-1](x)
 
 
@@ -167,4 +168,29 @@ class ScalarReduce(nn.Module):
         return (
             torch.einsum('aonw,anw->ao', self.weight[species], x[..., self.indices])
             * self.norm
+        )
+
+
+class EquivariantReduce(nn.Module):
+    """Mix channels within an irrep, then accumulate matching angular components."""
+
+    def __init__(self, layout, n_in, n_out, n_types):
+        super().__init__()
+        source, target, tile, count, self.size = layout
+        for name, indices in [('source', source), ('target', target), ('tile', tile)]:
+            self.register_buffer(name, torch.tensor(indices, dtype=torch.long))
+        shape = (n_out, n_in, count)
+        self.weight = nn.Parameter(torch.randn((n_types, *shape) if n_types else shape))
+        self.typed = bool(n_types)
+        self.norm = n_in**-0.5
+
+    def forward(self, x, species):
+        w = self.weight[species] if self.typed else self.weight
+        mixed = torch.einsum(
+            'aonk,ank->aok' if self.typed else 'onk,ank->aok',
+            w[..., self.tile],
+            x[..., self.source],
+        )
+        return mixed.new_zeros((*mixed.shape[:-1], self.size)).index_add(
+            -1, self.target, mixed * self.norm
         )

@@ -8,15 +8,15 @@ from contextlib import nullcontext
 import torch
 
 from equitrain.data.atomic import AtomicNumberTable
-from equitrain.models.grace import Grace1L
+from equitrain.models.grace import Grace1L, Grace2L
 
 from .base import AbstractWrapper
 
 
 class GraceWrapper(AbstractWrapper):
     def __init__(self, args, model):
-        if not isinstance(model, Grace1L):
-            raise TypeError('GraceWrapper requires a native Grace1L model.')
+        if not isinstance(model, (Grace1L, Grace2L)):
+            raise TypeError('GraceWrapper requires a native GRACE model.')
         super().__init__(model)
         self.compute_force = getattr(args, 'forces_weight', 0.0) > 0
         self.compute_stress = getattr(args, 'stress_weight', 0.0) > 0
@@ -125,7 +125,7 @@ class GraceWrapper(AbstractWrapper):
     def r_max(self, value):
         if not math.isclose(float(value), self.r_max, rel_tol=0, abs_tol=1e-6):
             raise ValueError(
-                'Construct a new Grace1L config to change its cutoff; overriding it changes the model.'
+                'Construct a new GRACE config to change its cutoff; overriding it changes the model.'
             )
 
 

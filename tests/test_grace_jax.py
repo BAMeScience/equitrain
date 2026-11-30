@@ -14,7 +14,7 @@ from ase import Atoms
 
 from equitrain.backends.jax_wrappers.grace import GraceWrapper, build_module
 from equitrain.data.backend_jax import AtomsToGraphs, graph_to_data, make_apply_fn
-from equitrain.models.grace import GraceConfig, JaxGrace1L
+from equitrain.models.grace import Grace2LConfig, GraceConfig, JaxGrace1L, JaxGrace2L
 from equitrain.models.grace.jax_model import save_bundle
 
 
@@ -27,7 +27,10 @@ def enable_double():
 
 
 def config(**kwargs):
-    return GraceConfig(
+    two_layer = isinstance(kwargs.get('lmax'), tuple)
+    if two_layer:
+        kwargs.update(prod_func_n_max=(3, 4), indicator_lmax=2)
+    return (Grace2LConfig if two_layer else GraceConfig)(
         **(
             dict(
                 atomic_numbers=(8, 1),
@@ -67,15 +70,22 @@ def graph(structure=None):
 
 def torch_pair(c):
     torch = pytest.importorskip('torch')
-    from equitrain.models.grace import Grace1L
+    from equitrain.models.grace import Grace1L, Grace2L
 
     torch.manual_seed(41)
-    native = Grace1L(c).double()
-    module = JaxGrace1L(c)
+    if isinstance(c, Grace2LConfig):
+        native = Grace2L(c).double()
+        with torch.no_grad():
+            for scale in native.scales:
+                scale.normal_()
+        module = JaxGrace2L(c)
+    else:
+        native = Grace1L(c).double()
+        module = JaxGrace1L(c)
     return native, module, module.variables_from_torch(native)
 
 
-@pytest.mark.parametrize('lmax', range(5))
+@pytest.mark.parametrize('lmax', [*range(5), (2, 1)])
 @pytest.mark.parametrize('max_order', range(1, 5))
 def test_torch_intermediate_features(lmax, max_order):
     import torch
@@ -98,7 +108,7 @@ def test_torch_intermediate_features(lmax, max_order):
 
 
 @pytest.mark.parametrize(
-    'lmax,max_order', [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4), (2, 1)]
+    'lmax,max_order', [(0, 4), (1, 4), (2, 4), (3, 4), (4, 4), (2, 1), ((2, 1), 4)]
 )
 def test_jit_energy_force_stress_and_training_gradients(lmax, max_order):
     from types import SimpleNamespace
@@ -154,10 +164,15 @@ def test_jit_energy_force_stress_and_training_gradients(lmax, max_order):
         )
 
 
-def test_padding_isolated_atoms_and_graph_pipeline_double_precision():
-    c = config()
-    module = JaxGrace1L(c)
+@pytest.mark.parametrize('two_layer', [False, True])
+def test_padding_isolated_atoms_and_graph_pipeline_double_precision(two_layer):
+    c = config(lmax=(2, 1) if two_layer else 2)
+    module = JaxGrace2L(c) if two_layer else JaxGrace1L(c)
     variables = module.init(jax.random.key(17), jnp.float64)
+    if two_layer:
+        for i in range(2):
+            name = f'scales.{i}'
+            variables['params'][name] = jnp.ones_like(variables['params'][name])
     wrapper = GraceWrapper(
         module=module, config=asdict(c), compute_force=True, compute_stress=True
     )
@@ -185,10 +200,15 @@ def test_padding_isolated_atoms_and_graph_pipeline_double_precision():
     assert data['positions'].dtype == jnp.float64
 
 
-def test_symmetries_and_finite_difference_periodic_stress():
-    c = config()
-    module = JaxGrace1L(c)
+@pytest.mark.parametrize('two_layer', [False, True])
+def test_symmetries_and_finite_difference_periodic_stress(two_layer):
+    c = config(lmax=(2, 1) if two_layer else 2)
+    module = JaxGrace2L(c) if two_layer else JaxGrace1L(c)
     variables = module.init(jax.random.key(8), jnp.float64)
+    if two_layer:
+        for i in range(2):
+            name = f'scales.{i}'
+            variables['params'][name] = jnp.ones_like(variables['params'][name])
     wrapper = GraceWrapper(
         module=module, config=asdict(c), compute_force=True, compute_stress=True
     )

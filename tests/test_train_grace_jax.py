@@ -17,19 +17,20 @@ from equitrain import get_args_parser_train, train
 from equitrain.backends.jax_utils import load_model_bundle
 from equitrain.calculators.jax_wrapper import JaxWrapperPredictor
 from equitrain.data.format_hdf5.dataset import HDF5Dataset
-from equitrain.models.grace import GraceConfig
+from equitrain.models.grace import Grace2LConfig, GraceConfig
 from equitrain.models.grace.jax_model import save_bundle
 
 
-def test_jax_train_resume_and_predict(tmp_path):
+@pytest.mark.parametrize('config_type', [GraceConfig, Grace2LConfig])
+def test_jax_train_resume_and_predict(tmp_path, config_type):
     previous = jax.config.x64_enabled
     try:
-        _run_training(tmp_path)
+        _run_training(tmp_path, config_type)
     finally:
         jax.config.update('jax_enable_x64', previous)
 
 
-def _run_training(tmp_path):
+def _run_training(tmp_path, config_type):
     structure = Atoms(
         'OH2',
         positions=[[0, 0, 0], [1, 0.2, 0], [0.2, 1, 0.3]],
@@ -48,7 +49,7 @@ def _run_training(tmp_path):
                 stress=np.zeros(6),
             )
             dataset[i] = sample
-    c = GraceConfig(
+    c = config_type(
         (8, 1),
         r_max=3.0,
         lmax=1,

@@ -32,6 +32,21 @@ class GraceConfig:
     atomic_energies: tuple[float, ...] | None = None
 
     def __post_init__(self):
+        self._validate_common()
+        self._validate_layer(self.lmax, self.n_rad_max, self.prod_func_n_max)
+
+    @staticmethod
+    def _validate_layer(lmax, n_rad_max, prod_func_n_max):
+        if type(lmax) is not int or not 0 <= lmax <= 4:
+            raise ValueError('lmax must be an integer in [0, 4].')
+        for name, value in [
+            ('n_rad_max', n_rad_max),
+            ('prod_func_n_max', prod_func_n_max),
+        ]:
+            if type(value) is not int or value < 1:
+                raise ValueError(f'{name} must be a positive integer.')
+
+    def _validate_common(self):
         for name in ('atomic_numbers', 'radial_hidden', 'readout_hidden'):
             object.__setattr__(self, name, tuple(getattr(self, name)))
         if (
@@ -42,14 +57,10 @@ class GraceConfig:
             raise ValueError(
                 'atomic_numbers must contain distinct integers in [1, 118].'
             )
-        for name, lower, upper in [('lmax', 0, 4), ('max_order', 1, 4)]:
-            value = getattr(self, name)
-            if type(value) is not int or not lower <= value <= upper:
-                raise ValueError(f'{name} must be an integer in [{lower}, {upper}].')
+        if type(self.max_order) is not int or not 1 <= self.max_order <= 4:
+            raise ValueError('max_order must be an integer in [1, 4].')
         for name in (
             'n_rad_base',
-            'n_rad_max',
-            'prod_func_n_max',
             'embedding_size',
             'n_mlp_dens',
         ):
@@ -82,3 +93,44 @@ class GraceConfig:
             raise ValueError(
                 'Use energy_shift or atomic_energies, as in the reference preset.'
             )
+
+
+@dataclass(frozen=True)
+class Grace2LConfig(GraceConfig):
+    """Two-layer preset. Paired settings are ordered from first to second layer."""
+
+    lmax: tuple[int, int] = (4, 3)
+    n_rad_max: tuple[int, int] = (42, 32)
+    prod_func_n_max: tuple[int, int] = (42, 64)
+    indicator_lmax: int = 3
+    preset: str = 'GRACE_2LAYER_v2_25'
+
+    def __post_init__(self):
+        self._validate_common()
+
+        if self.preset != 'GRACE_2LAYER_v2_25':
+            raise ValueError(f'Unknown GRACE preset {self.preset!r}')
+        if type(self.indicator_lmax) is not int or not 0 <= self.indicator_lmax <= 4:
+            raise ValueError('indicator_lmax must be an integer in [0, 4].')
+        for name in ('lmax', 'n_rad_max', 'prod_func_n_max'):
+            value = getattr(self, name)
+            pair = (value, value) if type(value) is int else value
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise ValueError(f'{name} requires an integer or a pair of integers.')
+            object.__setattr__(self, name, tuple(pair))
+        for values in zip(self.lmax, self.n_rad_max, self.prod_func_n_max, strict=True):
+            self._validate_layer(*values)
+        if self.n_rad_max[0] != self.prod_func_n_max[0]:
+            raise ValueError('First-layer radial and product widths must match.')
+
+
+def parse_config(settings):
+    if isinstance(settings, GraceConfig):
+        return settings
+    settings = dict(settings)
+    preset = settings.pop('preset', 'GRACE_1LAYER_v2_25')
+    if preset == 'GRACE_1LAYER_v2_25':
+        return GraceConfig(**settings)
+    if preset == 'GRACE_2LAYER_v2_25':
+        return Grace2LConfig(**settings)
+    raise ValueError(f'Unknown GRACE preset {preset!r}')

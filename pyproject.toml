@@ -198,7 +198,7 @@ where = ["."]
 include = ["equitrain", "equitrain.*"]
 
 [tool.setuptools.package-data]
-"equitrain.models.grace" = ["couplings.json", "LICENSE.md"]
+"equitrain.models.grace" = ["couplings.json", "couplings_2l.json.gz", "LICENSE.md"]
 
 [tool.equitrain]
 conda_env_file = "environment.yml"

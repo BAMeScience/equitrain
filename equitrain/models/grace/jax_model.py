@@ -1,4 +1,4 @@
-"""Native JAX GRACE-1L adaptation, 2026-11-18.
+"""Native JAX GRACE one- and two-layer adaptations.
 
 Based on tensorpotential by Anton Bochkarev and Yury Lysogorskiy.
 Academic Software Licence; see LICENSE.md. No Torch/TensorFlow runtime is used.
@@ -15,7 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .config import GraceConfig
+from .config import Grace2LConfig, GraceConfig, parse_config
 from .topology import angular_tables, mixer_layout, scalar_indices, uncoupled_meta
 
 
@@ -83,6 +83,7 @@ class JaxGrace1L:
             config if isinstance(config, GraceConfig) else GraceConfig(**config)
         )
         c = self.config
+        self.first_lmax = c.lmax
         self.tables = angular_tables(c.lmax)
         self.l_tile = np.array(
             [degree for degree in range(c.lmax + 1) for _ in range(2 * degree + 1)],
@@ -154,7 +155,7 @@ class JaxGrace1L:
         params = {
             name: (
                 jnp.zeros(shape, dtype)
-                if name == 'trainable_shift'
+                if name == 'trainable_shift' or name.startswith('scales.')
                 else jax.random.normal(subkey, shape, dtype)
             )
             for (name, shape), subkey in zip(shapes.items(), keys, strict=True)
@@ -208,12 +209,12 @@ class JaxGrace1L:
                 )
 
     @staticmethod
-    def _mlp(params, name, sizes, x):
+    def _mlp(params, name, sizes, x, activation=jax.nn.silu):
         for i in range(len(sizes) - 1):
             weight = params[f'{name}.layers.{i}.weight']
             x = (x @ weight) * sizes[i] ** -0.5
             if i < len(sizes) - 2:
-                x = jax.nn.silu(x)
+                x = activation(x)
         return x
 
     def _mix(self, params, name, left, right):
@@ -280,9 +281,32 @@ class JaxGrace1L:
         squared = jnp.sum(vectors**2, -1)
         distances = jnp.sqrt(squared + 1e-10)
         basis = chebyshev_radial(distances, c.r_max, c.n_rad_base, c.cutoff_order)
+        angular = spherical_harmonics(vectors / distances[:, None], self.first_lmax)
+        values = self._evaluate(
+            params, basis, angular, safe_species, centers, neighbors, edge_mask, squared
+        )
+        atomic = values['atomic_energy']
+        valid_species = (species >= 0) & (species < len(c.atomic_numbers))
+        values['atomic_energy'] = jnp.where(
+            node_mask, jnp.where(valid_species, atomic, jnp.nan), 0.0
+        )
+        return values
+
+    def _evaluate(
+        self,
+        params,
+        basis,
+        angular,
+        safe_species,
+        centers,
+        neighbors,
+        edge_mask,
+        squared,
+    ):
+        c = self.config
+        dtype = params['embedding'].dtype
         radial = self._mlp(params, 'radial', self.radial_sizes, basis)
         radial = radial.reshape((-1, c.n_rad_max, c.lmax + 1))[..., self.l_tile]
-        angular = spherical_harmonics(vectors / distances[:, None], c.lmax)
         chemical = (
             params['embedding'] @ params['chemical_projection.weight']
         ) * c.embedding_size**-0.5
@@ -294,7 +318,9 @@ class JaxGrace1L:
         bond_features = jnp.where(
             ((squared > 0) | ~edge_mask)[:, None, None], bond_features, jnp.nan
         )
-        a = jnp.zeros((species.shape[0], c.n_rad_max, (c.lmax + 1) ** 2), dtype=dtype)
+        a = jnp.zeros(
+            (safe_species.shape[0], c.n_rad_max, (c.lmax + 1) ** 2), dtype=dtype
+        )
         a = a.at[centers].add(bond_features) / c.avg_n_neigh
         values = {'RadialBasis': basis, 'R': radial, 'Y': angular, 'A': a}
         if c.max_order >= 2:
@@ -306,7 +332,7 @@ class JaxGrace1L:
         if c.max_order >= 4:
             values['AA2'] = self._mix(params, 'AA2', values['AA'], a)
             values['AAAA'] = self._product('AAAA', values['AA2'], values['AA2'])
-        rho = jnp.zeros((species.shape[0], c.n_mlp_dens + 1), dtype=dtype)
+        rho = jnp.zeros((safe_species.shape[0], c.n_mlp_dens + 1), dtype=dtype)
         for name, indices in self.scalar_indices.items():
             weight = params[f'reducers.{name}.weight'][safe_species]
             selected = values[name][..., indices]
@@ -326,16 +352,143 @@ class JaxGrace1L:
             + jnp.asarray(c.atomic_energies, dtype=dtype)[safe_species]
             + params['trainable_shift'][safe_species]
         )
-        valid_species = (species >= 0) & (species < len(c.atomic_numbers))
-        values['atomic_energy'] = jnp.where(
-            node_mask, jnp.where(valid_species, atomic, jnp.nan), 0.0
-        )
+        values['atomic_energy'] = atomic
         return values
 
     def apply(self, variables, bond_vectors, species, centers, neighbors, **kwargs):
         return self.features(
             variables, bond_vectors, species, centers, neighbors, **kwargs
         )['atomic_energy']
+
+
+class JaxGrace2L(JaxGrace1L):
+    """Functional two-layer preset using the same angular layout as Torch."""
+
+    def __init__(self, config):
+        from .two_layer import TwoLayerLayout
+
+        c = self.config = (
+            config if isinstance(config, Grace2LConfig) else Grace2LConfig(**config)
+        )
+        self.first_lmax = c.lmax[0]
+        self.l_tile = np.array([row[0] for row in uncoupled_meta(self.first_lmax)])
+        layout = TwoLayerLayout(c)
+        self.tables = layout.tables
+        self.mixers = {
+            name: (mixer_layout(left, right), width, width)
+            for name, (left, right, width) in layout.mixes.items()
+        }
+        self.reductions = layout.reductions
+        self.radial_sizes = [
+            [c.n_rad_base, *c.radial_hidden, width * (self.first_lmax + 1)]
+            for width in c.n_rad_max
+        ]
+        self.readout_sizes = [c.n_mlp_dens, *c.readout_hidden, 1]
+
+    def parameter_shapes(self):
+        c = self.config
+        types = len(c.atomic_numbers)
+        shapes = {'embedding': (types, c.embedding_size), 'trainable_shift': (types,)}
+        for i, width in enumerate(c.n_rad_max):
+            shapes[f'projections.{i}.weight'] = (c.embedding_size, width)
+            shapes[f'scales.{i}'] = (1, c.n_mlp_dens + i, 1)
+        for name, sizes in [
+            ('radials.0', self.radial_sizes[0]),
+            ('radials.1', self.radial_sizes[1]),
+            ('readout', self.readout_sizes),
+        ]:
+            for i, shape in enumerate(zip(sizes, sizes[1:])):
+                shapes[f'{name}.layers.{i}.weight'] = shape
+        for name, (layout, width, _) in self.mixers.items():
+            for side in ('left', 'right'):
+                shapes[f'mixers.{name}.weight_{side}'] = (
+                    width,
+                    width,
+                    layout[f'{side}_groups'],
+                )
+        for name, specs in self.reductions.items():
+            for src, (layout, n, m, typed) in specs.items():
+                shape = (m, n, layout[3])
+                shapes[f'reductions.{name}.{src}.weight'] = (
+                    (types, *shape) if typed else shape
+                )
+        return shapes
+
+    def _evaluate(
+        self, params, basis, angular, species, centers, neighbors, edge_mask, squared
+    ):
+        from .two_layer import two_layer_features
+
+        c = self.config
+        z = params['embedding']
+
+        def project(i, z):
+            return (z @ params[f'projections.{i}.weight']) * c.embedding_size**-0.5
+
+        def radial(i, basis):
+            r = self._mlp(params, f'radials.{i}', self.radial_sizes[i], basis)
+            return r.reshape(len(basis), c.n_rad_max[i], self.first_lmax + 1)[
+                ..., self.l_tile
+            ]
+
+        def aggregate(x):
+            x = jnp.where(edge_mask[:, None, None], x, 0)
+            x = jnp.where(((squared > 0) | ~edge_mask)[:, None, None], x, jnp.nan)
+            return (
+                jnp.zeros((len(species), *x.shape[1:]), x.dtype).at[centers].add(x)
+                / c.avg_n_neigh
+            )
+
+        def reduce(name, values):
+            result = 0
+            for src, (layout, n, m, typed) in self.reductions[name].items():
+                source, target, tile, _, size = layout
+                w = params[f'reductions.{name}.{src}.weight']
+                if typed:
+                    w = w[species]
+                mixed = jnp.einsum(
+                    'aonk,ank->aok' if typed else 'onk,ank->aok',
+                    w[..., np.asarray(tile)],
+                    values[src][..., np.asarray(source)],
+                )
+                result = result + jnp.zeros((len(species), m, size), z.dtype).at[
+                    ..., np.asarray(target)
+                ].add(mixed * n**-0.5)
+            return result
+
+        def normalize(i, x):
+            part = x if i else x[:, 1:]
+            scaled = (
+                part
+                * jax.lax.rsqrt(jnp.mean(part**2, axis=1, keepdims=True) + 1e-10)
+                * params[f'scales.{i}']
+            )
+            return scaled if i else jnp.concatenate((x[:, :1], scaled), axis=1)
+
+        return two_layer_features(
+            c,
+            {'RadialBasis': basis, 'Y': angular},
+            species,
+            neighbors,
+            z,
+            radial,
+            project,
+            aggregate,
+            lambda name, x, y: self._mix(params, name, x, y),
+            self._product,
+            reduce,
+            normalize,
+            lambda x: self._mlp(params, 'readout', self.readout_sizes, x, jnp.tanh),
+            jnp.asarray(c.atomic_energies, z.dtype)[species]
+            + params['trainable_shift'][species],
+        )
+
+
+def make_jax_model(config):
+    config = parse_config(config)
+    return (
+        JaxGrace2L(config) if isinstance(config, Grace2LConfig) else JaxGrace1L(config)
+    )
 
 
 def save_bundle(output, config, *, seed=0, dtype='float64', variables=None):
@@ -347,7 +500,7 @@ def save_bundle(output, config, *, seed=0, dtype='float64', variables=None):
     if dtype not in ('float32', 'float64'):
         raise ValueError('Native JAX GRACE supports float32 and float64.')
     set_jax_dtype(dtype)
-    module = JaxGrace1L(config)
+    module = make_jax_model(config)
     variables = (
         module.init(jax.random.key(seed), getattr(jnp, dtype))
         if variables is None
@@ -373,7 +526,7 @@ def main():
     import argparse
 
     parser = argparse.ArgumentParser(
-        description='Initialize a local JAX GRACE-1L bundle; no downloads.'
+        description='Initialize a local JAX GRACE bundle; no downloads.'
     )
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--output', required=True, type=Path)
@@ -382,7 +535,7 @@ def main():
     args = parser.parse_args()
     save_bundle(
         args.output,
-        GraceConfig(**json.loads(args.config.read_text())),
+        json.loads(args.config.read_text()),
         seed=args.seed,
         dtype=args.dtype,
     )

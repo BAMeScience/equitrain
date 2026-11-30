@@ -17,11 +17,12 @@ from equitrain import get_args_parser_export, get_args_parser_train, train
 from equitrain.backends.torch_model import get_model
 from equitrain.calculators.torch_wrapper import TorchWrapperPredictor
 from equitrain.data.format_hdf5.dataset import HDF5Dataset
-from equitrain.models.grace import Grace1L, GraceConfig
+from equitrain.models.grace import Grace1L, Grace2L, Grace2LConfig, GraceConfig
 from equitrain.scripts.equitrain_export import export
 
 
-def test_train_checkpoint_export_predict(tmp_path, monkeypatch):
+@pytest.mark.parametrize('two_layer', [False, True])
+def test_train_checkpoint_export_predict(tmp_path, monkeypatch, two_layer):
     monkeypatch.setenv('ACCELERATE_USE_CPU', 'true')
     data_path = tmp_path / 'structures.h5'
     atoms = Atoms(
@@ -42,14 +43,15 @@ def test_train_checkpoint_export_predict(tmp_path, monkeypatch):
             )
             dataset[i] = structure
     config_path = tmp_path / 'grace.json'
-    Grace1L(
-        GraceConfig(
+    native, config = (Grace2L, Grace2LConfig) if two_layer else (Grace1L, GraceConfig)
+    native(
+        config(
             (8, 1),
             r_max=3.0,
             lmax=2,
             n_rad_base=3,
             n_rad_max=3,
-            prod_func_n_max=4,
+            prod_func_n_max=(3, 4) if two_layer else 4,
             embedding_size=4,
             n_mlp_dens=3,
             radial_hidden=(5,),

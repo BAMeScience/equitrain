@@ -16,9 +16,9 @@ adapters.
 | `orb` | Torch | ORB model object or checkpoint. |
 | `ani` | Torch, JAX | TorchANI model/checkpoint or JAX-native ANI bundle. |
 | `m3gnet` | Torch, JAX | MatGL-backed Torch model or JAX-native M3GNet bundle. |
-| `grace` | Torch, JAX | Native GRACE-1L Torch configuration/model or JAX bundle (ASL). |
+| `grace` | Torch, JAX | Native GRACE-1L and GRACE-2L Torch configuration/model or JAX bundle (ASL). |
 
-See [Native GRACE-1L](grace.md) for its supported architecture, training from
+See [Native GRACE-1L and GRACE-2L](grace.md) for its supported architecture, training from
 scratch, validation commands, and license.
 
 ## MACE

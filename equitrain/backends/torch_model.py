@@ -13,12 +13,12 @@ def get_model(args, logger=None):
     if isinstance(args.model, torch.nn.Module):
         model = args.model
     elif wrapper_name == 'grace' and Path(args.model).suffix.lower() == '.json':
-        from equitrain.models.grace import Grace1L
+        from equitrain.models.grace.model import load_json_model
 
         dtype_name = getattr(args, 'dtype', 'float64')
         if dtype_name not in ('float32', 'float64'):
             raise ValueError('Native GRACE supports float32 and float64.')
-        model = Grace1L.from_json(args.model).to(dtype=getattr(torch, dtype_name))
+        model = load_json_model(args.model).to(dtype=getattr(torch, dtype_name))
     else:
         model = torch.load(args.model, weights_only=False)
 
