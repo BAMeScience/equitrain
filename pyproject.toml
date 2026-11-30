@@ -23,7 +23,8 @@ maintainers = [
 readme = "README.md"
 requires-python = ">=3.10"
 keywords = ["MLIP", "machine learning", "materials"]
-license = "MIT"
+license = "MIT AND LicenseRef-ASL"
+license-files = ["LICENSE", "equitrain/models/grace/LICENSE.md"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent"
@@ -65,6 +66,7 @@ jax = [
   "jaxlib>=0.4",
   "flax",
   "jraph",
+  "optax",
 ]
 ani = [
   "torch>=2.0.0",
@@ -194,6 +196,9 @@ disable_error_code = "import, annotation-unchecked"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["equitrain", "equitrain.*"]
+
+[tool.setuptools.package-data]
+"equitrain.models.grace" = ["couplings.json", "couplings_2l.json.gz", "LICENSE.md"]
 
 [tool.equitrain]
 conda_env_file = "environment.yml"
