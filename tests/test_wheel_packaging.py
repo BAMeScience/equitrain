@@ -40,6 +40,20 @@ def test_wheel_contains_subpackages_and_cli_entrypoint_modules(tmp_path):
             for path in (repo / 'equitrain').rglob('*.py')
         }
         assert expected <= names
+        assert 'equitrain/models/grace/couplings.json' in names
+        assert 'equitrain/models/grace/LICENSE.md' in names
+        metadata_path = next(
+            name for name in names if name.endswith('.dist-info/METADATA')
+        )
+        metadata = archive.read(metadata_path).decode()
+        assert 'License-Expression: MIT AND LicenseRef-ASL' in metadata
+        license_path = metadata_path.removesuffix('METADATA') + (
+            'licenses/equitrain/models/grace/LICENSE.md'
+        )
+        assert (
+            archive.read(license_path)
+            == (repo / 'equitrain/models/grace/LICENSE.md').read_bytes()
+        )
         installed = tmp_path / 'installed'
         archive.extractall(installed)
     result = subprocess.run(
