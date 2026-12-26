@@ -45,7 +45,6 @@ def get_dataloader(
     shuffle: bool,
     max_nodes: int | None,
     max_edges: int | None,
-    drop: bool | None = None,  # kept for API compatibility
     seed: int | None = None,
     niggli_reduce: bool = False,
     max_batches: int | None = None,
@@ -53,7 +52,6 @@ def get_dataloader(
     num_workers: int | None = None,
     graph_multiple: int | None = None,
 ):
-    del drop  # UNUSED: legacy option from torch backend
     if data_file is None:
         return None
 

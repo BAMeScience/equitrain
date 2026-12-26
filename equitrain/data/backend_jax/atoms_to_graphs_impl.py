@@ -10,6 +10,8 @@ from equitrain.data.atomic import AtomicNumberTable
 from equitrain.data.configuration import Configuration
 from equitrain.data.neighborhood import get_neighborhood
 
+from .padding import get_graph_mask
+
 
 class _AttrDict(dict):
     """Dictionary with attribute-style access used inside GraphsTuple."""
@@ -237,22 +239,7 @@ def graph_to_data(
     senders = jnp.asarray(graph.senders, dtype=jnp.int32)
     receivers = jnp.asarray(graph.receivers, dtype=jnp.int32)
 
-    n_node = jnp.asarray(graph.n_node, dtype=jnp.int32)
-    graph_mask = getattr(graph.globals, 'graph_mask', None)
-    if graph_mask is None:
-        graph_ids = getattr(graph.globals, 'graph_id', None)
-        if graph_ids is not None:
-            # Older streaming batches already identify padding with graph_id=-1.
-            graph_mask = jnp.asarray(graph_ids) >= 0
-        else:
-            # Preserve compatibility with graphs built outside Equitrain. Counts
-            # alone cannot distinguish an unpadded batch from a single dummy
-            # graph, so Equitrain graphs carry a flag that jraph pads with False.
-            graph_mask = jraph.get_graph_padding_mask(graph)
-            graph_mask = jnp.where(
-                jnp.all(n_node > 0), jnp.ones_like(graph_mask), graph_mask
-            )
-    graph_mask = jnp.asarray(graph_mask, dtype=bool)
+    graph_mask = jnp.asarray(get_graph_mask(graph), dtype=bool)
     node_mask = jnp.repeat(
         graph_mask, graph.n_node, total_repeat_length=positions.shape[0]
     ).astype(positions.dtype)

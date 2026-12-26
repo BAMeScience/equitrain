@@ -57,6 +57,7 @@ def _make_graph(
         unit_shifts=jnp.zeros((0, 3), dtype=jnp.float32),
     )
     globals_ = SimpleNamespace(
+        graph_mask=jnp.asarray([True, False]),
         cell=jnp.eye(3, dtype=jnp.float32),
         energy=jnp.asarray([energy, 0.0], dtype=jnp.float32),
         stress=stress_tensor,

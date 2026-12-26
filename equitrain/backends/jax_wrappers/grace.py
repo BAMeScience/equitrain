@@ -45,6 +45,9 @@ class GraceWrapper:
             'shifts',
             'batch',
             'ptr',
+            'node_mask',
+            'edge_mask',
+            'graph_mask',
         ):
             if key not in data_dict:
                 raise ValueError(f'GRACE JAX input is missing `{key}`.')
@@ -56,27 +59,11 @@ class GraceWrapper:
         centers, neighbors = jnp.asarray(data_dict['edge_index'], dtype=jnp.int32)
         batch = jnp.asarray(data_dict['batch'], dtype=jnp.int32)
         shifts = jnp.asarray(data_dict['shifts'], dtype=dtype)
-        node_mask = data_dict.get('node_mask')
-        if node_mask is None:
-            attrs = data_dict.get('node_attrs')
-            node_mask = (
-                jnp.any(attrs != 0, axis=-1) if attrs is not None else species >= 0
-            )
-        node_mask = jnp.asarray(node_mask, dtype=bool)
-        edge_mask = jnp.asarray(
-            data_dict.get('edge_mask', jnp.ones(centers.shape, bool)), bool
-        )
+        node_mask = jnp.asarray(data_dict['node_mask'], dtype=bool)
+        edge_mask = jnp.asarray(data_dict['edge_mask'], dtype=bool)
         edge_mask = edge_mask & node_mask[centers] & node_mask[neighbors]
         n_graphs = data_dict['ptr'].shape[0] - 1
-        graph_mask = data_dict.get('graph_mask')
-        if graph_mask is None:
-            graph_mask = (
-                jnp.zeros(n_graphs, dtype=jnp.int32)
-                .at[batch]
-                .add(node_mask.astype(jnp.int32))
-                > 0
-            )
-        graph_mask = jnp.asarray(graph_mask, dtype=bool)
+        graph_mask = jnp.asarray(data_dict['graph_mask'], dtype=bool)
 
         def energy_fn(coords, strain=None):
             vectors = coords[neighbors] - coords[centers] + shifts

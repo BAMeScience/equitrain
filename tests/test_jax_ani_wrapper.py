@@ -69,6 +69,7 @@ def test_jax_ani_wrapper_remaps_dataset_species_to_model_order():
             'node_attrs_index': jnp.array([0, 1], dtype=jnp.int32),
             'positions': jnp.zeros((2, 3), dtype=jnp.float32),
             'ptr': jnp.array([0, 2], dtype=jnp.int32),
+            'node_mask': jnp.array([True, True]),
         },
     )
 
@@ -139,6 +140,7 @@ def test_jax_ani_wrapper_computes_forces_when_module_only_returns_energy():
                 [[1.0, 0.0, 0.0], [0.0, 2.0, 0.0]], dtype=jnp.float32
             ),
             'ptr': jnp.array([0, 2], dtype=jnp.int32),
+            'node_mask': jnp.array([True, True]),
         },
     )
 
@@ -176,6 +178,7 @@ def test_jax_ani_wrapper_ignores_padding_and_jits():
             dtype=jnp.float32,
         ),
         'ptr': jnp.array([0, 2, 4], dtype=jnp.int32),
+        'node_mask': jnp.array([True, True, False, False]),
     }
 
     outputs = jax.jit(lambda inputs: wrapper.apply({}, inputs))(data)
@@ -214,6 +217,7 @@ def test_jax_ani_wrapper_converts_voigt_stress_to_full_matrix():
             'node_attrs': jnp.array([[1.0, 0.0], [0.0, 1.0]], dtype=jnp.float32),
             'positions': jnp.zeros((2, 3), dtype=jnp.float32),
             'ptr': jnp.array([0, 2], dtype=jnp.int32),
+            'node_mask': jnp.array([True, True]),
         },
     )
 

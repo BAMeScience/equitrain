@@ -39,6 +39,7 @@ def _minimal_graph(graph_ids):
         globals={
             'cell': jnp.zeros((graph_count, 3, 3), dtype=jnp.float32),
             'graph_id': graph_ids,
+            'graph_mask': graph_ids >= 0,
         },
         n_node=jnp.concatenate(
             [
@@ -431,7 +432,8 @@ def test_predict_streaming_single_device_does_not_require_shard_map(monkeypatch)
         receivers=jnp.zeros((0,), dtype=jnp.int32),
         globals={
             'cell': jnp.zeros((3, 3, 3), dtype=jnp.float32),
-            'graph_id': jnp.array([0, 1, -1], dtype=jnp.int32),
+            'graph_id': jnp.array([0, -1, -1], dtype=jnp.int32),
+            'graph_mask': jnp.array([True, False, False]),
         },
         n_node=jnp.array([1, 1, 0], dtype=jnp.int32),
         n_edge=jnp.array([0, 0, 0], dtype=jnp.int32),
@@ -471,7 +473,8 @@ def test_predict_streaming_single_device_accepts_prepared_device_batch():
         receivers=jnp.zeros((0,), dtype=jnp.int32),
         globals={
             'cell': jnp.zeros((3, 3, 3), dtype=jnp.float32),
-            'graph_id': jnp.array([0, 1, -1], dtype=jnp.int32),
+            'graph_id': jnp.array([0, -1, -1], dtype=jnp.int32),
+            'graph_mask': jnp.array([True, False, False]),
         },
         n_node=jnp.array([1, 1, 0], dtype=jnp.int32),
         n_edge=jnp.array([0, 0, 0], dtype=jnp.int32),
@@ -512,6 +515,7 @@ def test_shard_graphs_for_devices_keeps_equal_shape_chunk_graphs():
         globals={
             'cell': jnp.zeros((4, 3, 3), dtype=jnp.float32),
             'graph_id': jnp.array([0, 1, 2, 3], dtype=jnp.int32),
+            'graph_mask': jnp.ones(4, dtype=bool),
         },
         n_node=jnp.array([1, 1, 1, 1], dtype=jnp.int32),
         n_edge=jnp.array([0, 0, 0, 0], dtype=jnp.int32),
@@ -539,6 +543,7 @@ def test_predict_streaming_accepts_prepared_device_batch():
         globals={
             'cell': jnp.zeros((4, 3, 3), dtype=jnp.float32),
             'graph_id': jnp.array([0, 1, 2, 3], dtype=jnp.int32),
+            'graph_mask': jnp.ones(4, dtype=bool),
         },
         n_node=jnp.array([1, 1, 1, 1], dtype=jnp.int32),
         n_edge=jnp.array([0, 0, 0, 0], dtype=jnp.int32),
@@ -570,16 +575,17 @@ def test_predict_streaming_accepts_prepared_device_batch():
 
 def test_shard_map_predict_streaming_squeezes_graph_batch_axis():
     graph = jraph.GraphsTuple(
-        nodes={'positions': jnp.zeros((2, 3), dtype=jnp.float32)},
+        nodes={'positions': jnp.zeros((3, 3), dtype=jnp.float32)},
         edges={'shifts': jnp.zeros((0, 3), dtype=jnp.float32)},
         senders=jnp.zeros((0,), dtype=jnp.int32),
         receivers=jnp.zeros((0,), dtype=jnp.int32),
         globals={
-            'cell': jnp.zeros((3, 3, 3), dtype=jnp.float32),
-            'graph_id': jnp.array([0, 1, -1], dtype=jnp.int32),
+            'cell': jnp.zeros((4, 3, 3), dtype=jnp.float32),
+            'graph_id': jnp.array([0, 1, -1, -1], dtype=jnp.int32),
+            'graph_mask': jnp.array([True, True, False, False]),
         },
-        n_node=jnp.array([1, 1, 0], dtype=jnp.int32),
-        n_edge=jnp.array([0, 0, 0], dtype=jnp.int32),
+        n_node=jnp.array([1, 1, 1, 0], dtype=jnp.int32),
+        n_edge=jnp.array([0, 0, 0, 0], dtype=jnp.int32),
     )
 
     class Loader:
@@ -603,9 +609,5 @@ def test_shard_map_predict_streaming_squeezes_graph_batch_axis():
         device_prefetch_batches=0,
     )
 
-    if jax.local_device_count() > 1:
-        assert graph_ids == [0, 1]
-        np.testing.assert_allclose(np.asarray(outputs['energy']), [5.0, 5.0])
-    else:
-        assert graph_ids == [0]
-        np.testing.assert_allclose(np.asarray(outputs['energy']), [5.0])
+    assert graph_ids == [0, 1]
+    np.testing.assert_allclose(np.asarray(outputs['energy']), [5.0, 5.0])

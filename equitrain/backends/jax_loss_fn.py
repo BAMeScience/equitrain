@@ -7,6 +7,7 @@ import jraph
 
 from equitrain.argparser import ArgumentError
 from equitrain.backends.jax_runtime import ensure_multiprocessing_spawn
+from equitrain.data.backend_jax.padding import get_graph_mask
 
 ensure_multiprocessing_spawn()
 
@@ -171,10 +172,7 @@ def _node_batch_indices(graph: jraph.GraphsTuple) -> jnp.ndarray:
 
 
 def _graph_mask(graph: jraph.GraphsTuple) -> jnp.ndarray:
-    mask = jraph.get_graph_padding_mask(graph).astype(jnp.float32)
-    if mask.shape == graph.n_node.shape:
-        non_empty = jnp.asarray(graph.n_node > 0, dtype=jnp.float32)
-        mask = mask * non_empty
+    mask = jnp.asarray(get_graph_mask(graph), dtype=jnp.float32)
     weights = getattr(graph.globals, 'weight', None)
     if weights is not None:
         weight_mask = jnp.asarray(weights > 0, dtype=jnp.float32)

@@ -21,6 +21,28 @@ adapters.
 See [Native GRACE-1L and GRACE-2L](grace.md) for its supported architecture, training from
 scratch, validation commands, and license.
 
+## JAX graph batches
+
+Training, evaluation, streaming prediction, and the ASE calculator pass padded
+graph batches to JAX models. They share the `pad_graphs` helper in
+`equitrain.data.backend_jax`. The calculator retains node, edge, and graph
+capacities across calls, growing them to powers of two when needed to limit JIT
+recompilation. Prediction results contain only the original structures and atoms.
+
+Every graph carries a boolean `globals.graph_mask` array: real graphs are `True`
+and padding is `False`. `AtomsToGraphs` and `graph_from_configuration` supply this
+metadata, and padding preserves it. Graph conversion, losses, statistics, and
+prediction filtering use the same explicit mask. Missing or non-boolean masks
+are rejected;
+node counts and prediction IDs are not used to infer validity. Custom graph
+producers must provide the mask with the same shape as `n_node`. The graph
+adapter derives `node_mask` and `edge_mask` for model wrappers.
+
+Streaming prediction additionally requires a signed integer `globals.graph_id`
+array shaped like `n_node`, with a nonnegative ID for each real structure. The
+padding helper assigns `-1` to masked graphs; malformed IDs raise an error
+instead of silently dropping structures from the results.
+
 ## MACE
 
 For MACE, use the companion

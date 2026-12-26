@@ -37,6 +37,7 @@ from .loaders_impl_cache import (
     stats_payload_to_parts,
     store_cached_streaming_stats,
 )
+from .padding import pad_graphs
 
 _RESULT_BATCH = 'batch'
 _RESULT_DONE = 'done'
@@ -126,51 +127,10 @@ def _atoms_to_graph(
     return converter.convert(atoms)
 
 
-def _has_positive_weight(graph: jraph.GraphsTuple) -> bool:
-    """Return True if graph weight is positive or missing."""
-    return True
-
-
 def _with_graph_id(graph: jraph.GraphsTuple, graph_id: int) -> jraph.GraphsTuple:
-    """Attach a per-graph identifier to globals for optional reordering."""
-    globals_attr = getattr(graph, 'globals', None)
-    if globals_attr is None:
-        return graph
-    graph_id_arr = np.asarray([int(graph_id)], dtype=np.int64)
-    if hasattr(globals_attr, '_replace'):
-        globals_attr = globals_attr._replace(graph_id=graph_id_arr)
-    elif hasattr(globals_attr, 'items'):
-        globals_attr = globals_attr.__class__(globals_attr)
-        globals_attr['graph_id'] = graph_id_arr
-    else:
-        return graph
-    return graph._replace(globals=globals_attr)
-
-
-def _mark_padding_graph_ids(
-    graph: jraph.GraphsTuple, graph_count: int
-) -> jraph.GraphsTuple:
-    """Set graph_id=-1 for padded graphs so predictions can filter them out."""
-    globals_attr = getattr(graph, 'globals', None)
-    if globals_attr is None:
-        return graph
-    graph_ids = getattr(globals_attr, 'graph_id', None)
-    if graph_ids is None:
-        return graph
-    graph_ids = np.asarray(graph_ids)
-    if graph_ids.ndim == 0:
-        return graph
-    if graph_ids.shape[0] <= int(graph_count):
-        return graph
-    graph_ids = graph_ids.copy()
-    graph_ids[int(graph_count) :] = -1
-    if hasattr(globals_attr, '_replace'):
-        globals_attr = globals_attr._replace(graph_id=graph_ids)
-    elif hasattr(globals_attr, 'items'):
-        globals_attr = globals_attr.__class__(globals_attr)
-        globals_attr['graph_id'] = graph_ids
-    else:
-        return graph
+    """Attach the loader's global index to an Equitrain graph."""
+    globals_attr = type(graph.globals)(graph.globals)
+    globals_attr['graph_id'] = np.asarray([int(graph_id)], dtype=np.int64)
     return graph._replace(globals=globals_attr)
 
 
@@ -220,8 +180,6 @@ def _compute_streaming_stats(
                 z_table=z_table,
                 niggli_reduce=niggli_reduce,
             )
-            if not _has_positive_weight(graph):
-                continue
             g_nodes = int(graph.n_node.sum())
             g_edges = int(graph.n_edge.sum())
             max_graph_edges = max(max_graph_edges, g_edges)
@@ -349,13 +307,12 @@ def _graph_worker_main(
         if not graphs:
             return
         batched = jraph.batch_np(graphs)
-        batch = jraph.pad_with_graphs(
+        batch = pad_graphs(
             batched,
             n_node=int(n_node),
             n_edge=int(n_edge),
             n_graph=int(n_graph),
         )
-        batch = _mark_padding_graph_ids(batch, graph_count)
         _result_put((_RESULT_BATCH, batch, graph_count))
         _reset()
 
@@ -405,8 +362,6 @@ def _graph_worker_main(
                 z_table=z_table,
                 niggli_reduce=niggli_reduce,
             )
-            if not _has_positive_weight(graph):
-                continue
             graph = _with_graph_id(graph, graph_id)
             nodes = int(graph.n_node.sum())
             edges = int(graph.n_edge.sum())
@@ -628,13 +583,12 @@ class StreamingGraphDataLoader:
             if not graphs:
                 return None
             batched = jraph.batch_np(graphs)
-            batch = jraph.pad_with_graphs(
+            batch = pad_graphs(
                 batched,
                 n_node=self._n_node,
                 n_edge=self._n_edge,
                 n_graph=self._n_graph,
             )
-            batch = _mark_padding_graph_ids(batch, graph_count)
             result = (batch, graph_count)
             graphs = []
             nodes_sum = 0
@@ -659,8 +613,6 @@ class StreamingGraphDataLoader:
                     z_table=self._z_table,
                     niggli_reduce=self._niggli_reduce,
                 )
-                if not _has_positive_weight(graph):
-                    continue
                 graph = _with_graph_id(graph, int(graph_id))
                 nodes = int(graph.n_node.sum())
                 edges = int(graph.n_edge.sum())

@@ -203,7 +203,11 @@ class JaxWrapperPredictor:
             import jraph
 
             from equitrain.backends.jax_wrappers import create_wrapper
-            from equitrain.data.backend_jax import AtomsToGraphs, make_apply_fn
+            from equitrain.data.backend_jax import (
+                AtomsToGraphs,
+                make_apply_fn,
+                pad_graphs,
+            )
         except Exception as exc:
             raise RuntimeError(
                 'Missing JAX/jraph/equitrain dependencies for JAX calculator inference.'
@@ -237,6 +241,8 @@ class JaxWrapperPredictor:
         self.jax = jax
         self.jnp = jnp
         self.jraph = jraph
+        self._pad_graphs = pad_graphs
+        self._padding_capacities = (0, 0, 0)
         self.params = bundle.params
         self.model_wrapper = resolved_wrapper
         self.batch_size = max(1, int(batch_size))
@@ -269,10 +275,27 @@ class JaxWrapperPredictor:
             graphs = [
                 self.atoms_to_graphs.convert(atoms.copy()) for atoms in atoms_chunk
             ]
-            batch_graph = self.jraph.batch(graphs)
+            batch_graph = self.jraph.batch_np(graphs)
+            n_node = np.asarray(batch_graph.n_node, dtype=int)
+            total_nodes = int(n_node.sum())
+            # Keep shapes stable across calls and partial batches. Capacities
+            # grow geometrically, reserving a dummy node and a dummy graph.
+            required = (
+                total_nodes + 1,
+                int(batch_graph.n_edge.sum()),
+                len(atoms_chunk) + 1,
+            )
+            self._padding_capacities = tuple(
+                max(previous, 1 << (max(size, 1) - 1).bit_length())
+                for previous, size in zip(self._padding_capacities, required)
+            )
+            nodes, edges, graph_count = self._padding_capacities
+            padded_graph = self._pad_graphs(
+                batch_graph, n_node=nodes, n_edge=edges, n_graph=graph_count
+            )
             host_graph = self.jax.tree_util.tree_map(
                 self.jnp.asarray,
-                batch_graph,
+                padded_graph,
                 is_leaf=lambda x: x is None,
             )
             device_graph = self.jax.device_put(host_graph, self.device)
@@ -297,18 +320,13 @@ class JaxWrapperPredictor:
                         "Model output did not contain 'forces' required for relaxation."
                     )
                 force_arr = np.asarray(force_tensor, dtype=float)
-                n_node = np.asarray(batch_graph.n_node, dtype=int)
-                total_nodes = int(n_node.sum())
                 if force_arr.shape[0] < total_nodes:
                     raise RuntimeError(
                         f'Model returned {force_arr.shape[0]} force rows but '
                         f'{total_nodes} nodes were expected.'
                     )
-                if total_nodes == 0:
-                    chunk_forces = [np.zeros((0, 3), dtype=float)] * len(atoms_chunk)
-                else:
-                    splits = np.cumsum(n_node)[:-1]
-                    chunk_forces = np.split(force_arr[:total_nodes], splits, axis=0)
+                splits = np.cumsum(n_node)[:-1]
+                chunk_forces = np.split(force_arr[:total_nodes], splits, axis=0)
                 for f in chunk_forces:
                     force_list.append(np.asarray(f, dtype=float))
 

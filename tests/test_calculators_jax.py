@@ -71,3 +71,73 @@ def test_build_jax_ase_calculator():
     forces = atoms.get_forces()
     assert isinstance(float(energy), float)
     assert forces.shape == (2, 3)
+
+
+@pytest.mark.parametrize('require_forces', [False, True])
+def test_padded_predictor_trims_partial_batches_and_handles_isolated_atoms(
+    require_forces,
+):
+    predictor = jax_calculators.JaxWrapperPredictor(
+        model=_build_dummy_bundle(),
+        model_wrapper='ani',
+        device='cpu',
+        batch_size=2,
+        require_forces=require_forces,
+    )
+    structures = [
+        Atoms('H2', positions=[[0, 0, 0], [1, 0, 0]]),
+        Atoms('OH2', positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
+        Atoms('H', positions=[[2, 0, 0]]),
+    ]
+    batches = []
+    compiled = predictor._predict_fn
+
+    def record(params, graph):
+        batches.append(graph)
+        return compiled(params, graph)
+
+    predictor._predict_fn = record
+    energies, forces = predictor.predict(structures, require_forces=require_forces)
+    np.testing.assert_allclose(energies, [1, 2, 4])
+    assert len(batches) == 2
+    for batch, count in zip(batches, [2, 1]):
+        np.testing.assert_array_equal(
+            batch.globals.graph_mask, np.arange(len(batch.n_node)) < count
+        )
+        assert batch.nodes.positions.shape == batches[0].nodes.positions.shape
+        assert batch.senders.shape == batches[0].senders.shape
+        assert batch.n_node.shape == batches[0].n_node.shape
+    if require_forces:
+        assert len(forces) == len(structures)
+        for actual, structure in zip(forces, structures):
+            np.testing.assert_allclose(actual, -2 * structure.positions)
+    else:
+        assert forces is None
+    assert predictor.predict([], require_forces=require_forces) == (
+        [],
+        [] if require_forces else None,
+    )
+
+
+def test_predictor_reuses_compilation_and_grows_capacity(monkeypatch):
+    traces = []
+    original = _DummyAniModule.apply
+
+    def record_trace(module, variables, inputs):
+        traces.append(inputs['coordinates'].shape)
+        return original(module, variables, inputs)
+
+    monkeypatch.setattr(_DummyAniModule, 'apply', record_trace)
+    predictor = jax_calculators.JaxWrapperPredictor(
+        model=_build_dummy_bundle(), model_wrapper='ani', device='cpu'
+    )
+    small = Atoms('H2', positions=[[0, 0, 0], [1, 0, 0]])
+    medium = Atoms('H3', positions=[[0, 0, 0], [1, 0, 0], [0, 1, 0]])
+    large = Atoms('H5', positions=np.arange(15).reshape(5, 3) * 0.1)
+    for structure in [medium, small]:
+        predictor.predict([structure], require_forces=False)
+    assert len(traces) == 1
+    predictor.predict([large], require_forces=False)
+    assert len(traces) == 2
+    predictor.predict([small], require_forces=False)
+    assert len(traces) == 2

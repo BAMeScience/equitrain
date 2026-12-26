@@ -32,6 +32,7 @@ def _graph(atoms, target):
         senders=np.arange(atoms, dtype=np.int32),
         receivers=np.roll(np.arange(atoms, dtype=np.int32), 1),
         globals=_AttrDict(
+            graph_mask=np.ones(1, dtype=bool),
             energy=np.asarray([target], np.float32),
             stress=np.full((1, 3, 3), target, np.float32),
             cell=np.eye(3, dtype=np.float32)[None],

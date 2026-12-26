@@ -10,6 +10,7 @@ from ..format_hdf5 import HDF5Dataset
 from ..statistics_data import (
     compute_average_atomic_energies as _compute_average_atomic_energies,
 )
+from .padding import get_graph_mask
 
 
 def compute_atomic_numbers(dataset: HDF5Dataset) -> AtomicNumberTable:
@@ -60,28 +61,17 @@ def compute_statistics(
     neighbor_counts: list[np.ndarray] = []
     processed_any = False
 
-    graph_iterable: Iterable[jraph.GraphsTuple]
-    if hasattr(graphs, '_graphs'):
-        graph_iterable = getattr(graphs, '_graphs')
-    elif hasattr(graphs, 'graphs'):
-        graph_iterable = getattr(graphs, 'graphs')
-    else:
-        graph_iterable = graphs
-
-    for item in graph_iterable:
+    for item in graphs:
         if item is None:
             continue
 
         processed_any = True
-        if isinstance(item, jraph.GraphsTuple):
-            mask = np.asarray(jraph.get_graph_padding_mask(item), dtype=bool)
-            n_node = np.asarray(item.n_node)
-            if np.all(n_node > 0):
-                mask = np.ones_like(mask, dtype=bool)
-            sub_graphs = list(jraph.unbatch(item))
-        else:
-            mask = np.array([True], dtype=bool)
-            sub_graphs = [item]
+        if not isinstance(item, jraph.GraphsTuple):
+            raise TypeError(
+                'JAX statistics require an iterable of GraphsTuple batches.'
+            )
+        mask = np.asarray(get_graph_mask(item))
+        sub_graphs = jraph.unbatch(item)
 
         for graph, include in zip(sub_graphs, mask):
             if not include or graph is None:
@@ -136,7 +126,7 @@ def compute_statistics(
 
     if neighbor_counts:
         neighbors_all = np.concatenate(neighbor_counts, axis=0)
-        avg_neighbors = float(neighbors_all.mean())
+        avg_neighbors = float(neighbors_all.mean()) if neighbors_all.size else 0.0
     else:
         avg_neighbors = 0.0
 

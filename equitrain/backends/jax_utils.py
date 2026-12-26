@@ -28,6 +28,7 @@ except (ImportError, AttributeError):  # pragma: no cover
 
 from equitrain.argparser import ArgumentError
 from equitrain.backends.jax_wrappers import get_wrapper_builder, infer_wrapper_name
+from equitrain.data.backend_jax.padding import pad_graphs
 
 DEFAULT_CONFIG_NAME = 'config.json'
 DEFAULT_PARAMS_NAME = 'params.msgpack'
@@ -386,35 +387,6 @@ def _graph_leaf_shapes(graph: jraph.GraphsTuple):
     return jtu.tree_leaves(shape_tree, is_leaf=_none_leaf)
 
 
-def _mark_padding_graph_ids(
-    graph: jraph.GraphsTuple, first_padding_graph: int
-) -> jraph.GraphsTuple:
-    globals_attr = getattr(graph, 'globals', None)
-    if globals_attr is None:
-        return graph
-    if hasattr(globals_attr, 'items'):
-        graph_ids = globals_attr.get('graph_id')
-    else:
-        graph_ids = getattr(globals_attr, 'graph_id', None)
-    if graph_ids is None:
-        return graph
-
-    graph_ids = np.asarray(graph_ids)
-    if graph_ids.ndim == 0 or graph_ids.shape[0] <= first_padding_graph:
-        return graph
-    graph_ids = graph_ids.copy()
-    graph_ids[first_padding_graph:] = -1
-
-    if hasattr(globals_attr, '_replace'):
-        globals_attr = globals_attr._replace(graph_id=graph_ids)
-    elif hasattr(globals_attr, 'items'):
-        globals_attr = globals_attr.__class__(globals_attr)
-        globals_attr['graph_id'] = graph_ids
-    else:
-        return graph
-    return graph._replace(globals=globals_attr)
-
-
 def _pad_graphs_for_device_stack(
     graphs: list[jraph.GraphsTuple],
     *,
@@ -435,14 +407,13 @@ def _pad_graphs_for_device_stack(
 
     padded_graphs = []
     for graph in graphs:
-        graph_count = int(np.asarray(graph.n_node).shape[0])
-        padded = jraph.pad_with_graphs(
+        padded = pad_graphs(
             graph,
             n_node=max_nodes + 1,
             n_edge=max_edges + 1,
             n_graph=max_graphs + 1,
         )
-        padded_graphs.append(_mark_padding_graph_ids(padded, graph_count))
+        padded_graphs.append(padded)
     return padded_graphs
 
 

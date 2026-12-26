@@ -151,21 +151,6 @@ class M3GNetWrapper:
         remapped = remap[safe_species]
         return jnp.where(valid & in_range, remapped, -1)
 
-    def _node_mask_from_data(self, data_dict: dict[str, jnp.ndarray]) -> jnp.ndarray:
-        """
-        Recover the real-node mask for padded JAX batches.
-
-        The JAX data loader may pad graph batches to satisfy static shape and
-        multi-device requirements. Downstream modules should not receive active
-        species or nonzero coordinates for padded nodes.
-        """
-        if 'node_mask' in data_dict:
-            return jnp.asarray(data_dict['node_mask'], dtype=bool)
-        if 'node_attrs' in data_dict:
-            node_attrs = jnp.asarray(data_dict['node_attrs'])
-            return jnp.sum(jnp.abs(node_attrs), axis=-1) > 0
-        return jnp.ones((jnp.asarray(data_dict['positions']).shape[0],), dtype=bool)
-
     def _prepare_inputs(
         self,
         data_dict: dict[str, jnp.ndarray],
@@ -181,7 +166,14 @@ class M3GNetWrapper:
         """
         if not isinstance(data_dict, dict):
             raise ValueError('M3GNet JAX wrapper expects a data dictionary input.')
-        for key in ('positions', 'node_attrs_index', 'edge_index', 'ptr'):
+        for key in (
+            'positions',
+            'node_attrs_index',
+            'edge_index',
+            'ptr',
+            'node_mask',
+            'graph_mask',
+        ):
             if key not in data_dict:
                 raise ValueError(
                     f'M3GNet JAX wrapper input is missing required key `{key}`.'
@@ -200,7 +192,7 @@ class M3GNetWrapper:
         receivers = edge_index[1]
         ptr = jnp.asarray(data_dict['ptr'], dtype=jnp.int32)
 
-        node_mask = self._node_mask_from_data(data_dict)
+        node_mask = jnp.asarray(data_dict['node_mask'], dtype=bool)
         node_type = jnp.where(node_mask, node_type, -1)
         coords = jnp.where(node_mask[:, None], coords, 0.0)
 
@@ -249,7 +241,7 @@ class M3GNetWrapper:
                 'ptr': ptr,
                 'cell': cell,
                 'node_mask': node_mask,
-                'graph_mask': (ptr[1:] - ptr[:-1]) > 0,
+                'graph_mask': jnp.asarray(data_dict['graph_mask'], dtype=bool),
             }
         )
         return inputs, coords, node_mask

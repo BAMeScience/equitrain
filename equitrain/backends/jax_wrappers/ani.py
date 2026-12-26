@@ -126,14 +126,6 @@ class AniWrapper:
         remapped = remap[safe_species]
         return jnp.where(valid, remapped, -1)
 
-    def _node_mask_from_data(self, data_dict: dict[str, jnp.ndarray]) -> jnp.ndarray:
-        if 'node_mask' in data_dict:
-            return jnp.asarray(data_dict['node_mask'], dtype=bool)
-        if 'node_attrs' in data_dict:
-            node_attrs = jnp.asarray(data_dict['node_attrs'])
-            return jnp.sum(jnp.abs(node_attrs), axis=-1) > 0
-        return jnp.ones((jnp.asarray(data_dict['positions']).shape[0],), dtype=bool)
-
     def _prepare_direct_inputs(
         self,
         species: jnp.ndarray,
@@ -167,7 +159,9 @@ class AniWrapper:
         species = jnp.asarray(data_dict['node_attrs_index'], dtype=jnp.int32)
         coordinates = jnp.asarray(data_dict['positions'])
         ptr = jnp.asarray(data_dict['ptr'], dtype=jnp.int32)
-        node_mask = self._node_mask_from_data(data_dict)
+        if 'node_mask' not in data_dict:
+            raise ValueError('ANI JAX graph inputs require `node_mask`.')
+        node_mask = jnp.asarray(data_dict['node_mask'], dtype=bool)
 
         raw_counts = ptr[1:] - ptr[:-1]
         batch_size = raw_counts.shape[0]

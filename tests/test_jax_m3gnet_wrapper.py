@@ -19,10 +19,12 @@ from equitrain.backends.jax_wrappers.m3gnet import M3GNetWrapper
 class _EnergyOnlyGraphModule:
     def __init__(self):
         self.captured_keys = None
+        self.graph_mask = None
 
     def apply(self, variables, inputs):
         del variables
         self.captured_keys = set(inputs)
+        self.graph_mask = inputs['graph_mask']
         positions = inputs['positions']
         node_mask = inputs['node_mask']
         batch = inputs['batch']
@@ -77,6 +79,7 @@ def _data_dict():
         'ptr': jnp.array([0, 2, 3], dtype=jnp.int32),
         'cell': jnp.tile(jnp.eye(3, dtype=jnp.float32)[None, :, :], (2, 1, 1)),
         'node_mask': jnp.array([True, True, False]),
+        'graph_mask': jnp.array([True, False]),
     }
 
 
@@ -114,6 +117,7 @@ def test_jax_m3gnet_wrapper_computes_forces_and_aliases_graph_inputs():
         ),
     )
     assert {'node_type', 'pos', 'pbc_offshift', 'pbc_offset'} <= module.captured_keys
+    np.testing.assert_array_equal(module.graph_mask, [True, False])
 
 
 def test_jax_m3gnet_wrapper_remaps_species_to_model_element_order():

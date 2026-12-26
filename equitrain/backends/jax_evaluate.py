@@ -163,7 +163,6 @@ def _evaluate_initialized(args):
         shuffle=False,
         max_nodes=None,
         max_edges=args.batch_max_edges,
-        drop=getattr(args, 'batch_drop', False),
         niggli_reduce=False,
         prefetch_batches=prefetch_batches,
         num_workers=effective_workers,

@@ -30,13 +30,14 @@ from equitrain.backends.jax_utils import (
 )
 from equitrain.backends.jax_wrappers import create_wrapper
 from equitrain.data.atomic import AtomicNumberTable
-from equitrain.data.backend_jax import get_dataloader, make_apply_fn
+from equitrain.data.backend_jax import get_dataloader, get_graph_mask, make_apply_fn
 from equitrain.data.backend_jax.loaders_impl_cache import (
     STREAMING_STATS_CACHE_VERSION,
     dataset_signature,
     stats_cache_path,
     stats_payload_to_parts,
 )
+from equitrain.data.backend_jax.padding import get_graph_ids
 
 _GRAPH_OUTPUT_KEYS = {
     'energy',
@@ -51,14 +52,6 @@ _EDGE_OUTPUT_KEYS: set[str] = set()
 _SKIP_OUTPUT_KEYS: set[str] = {
     'lammps_natoms',
 }
-
-
-def _get_global_value(globals_attr, key: str):
-    if globals_attr is None:
-        return None
-    if hasattr(globals_attr, 'items') and key in globals_attr:
-        return globals_attr[key]
-    return getattr(globals_attr, key, None)
 
 
 def _prefetch_to_device(iterator, capacity: int, device_put_fn: Callable[[Any], Any]):
@@ -110,19 +103,12 @@ def _split_prediction_outputs(
     outputs: dict[str, Any],
     graph: jraph.GraphsTuple,
 ) -> tuple[list[int], dict[str, list[Any]]]:
-    graph_ids = _get_global_value(graph.globals, 'graph_id')
+    graph_ids = get_graph_ids(graph)
     if graph_ids is None:
         raise ValueError(
             'Streaming prediction requires graph.globals.graph_id to be set.'
         )
-    graph_ids = np.asarray(graph_ids).reshape(-1)
-    graph_mask = np.asarray(jraph.get_graph_padding_mask(graph), dtype=bool)
-    if graph_ids.shape[0] != graph_mask.shape[0]:
-        raise ValueError(
-            'graph_id length does not match graph batch size '
-            f'({graph_ids.shape[0]} vs {graph_mask.shape[0]}).'
-        )
-    valid_mask = graph_mask & (graph_ids >= 0)
+    graph_mask = np.asarray(get_graph_mask(graph))
 
     n_node = np.asarray(graph.n_node, dtype=int)
     n_edge = np.asarray(graph.n_edge, dtype=int)
@@ -133,6 +119,12 @@ def _split_prediction_outputs(
     def _split_by_counts(arr: np.ndarray, counts: np.ndarray) -> list[np.ndarray]:
         if counts.size == 0:
             return []
+        kept = np.flatnonzero(graph_mask)
+        required_rows = int(counts[: kept[-1] + 1].sum()) if kept.size else 0
+        if arr.shape[0] < required_rows:
+            raise ValueError(
+                'Prediction output is missing rows for real atoms or edges.'
+            )
         total = int(counts.sum())
         if total == 0:
             return [arr[:0]] * len(counts)
@@ -150,33 +142,33 @@ def _split_prediction_outputs(
             continue
         if key in _NODE_OUTPUT_KEYS:
             chunks = _split_by_counts(arr, n_node)
-            per_graph_outputs[key] = _filter_by_mask(chunks, valid_mask)
+            per_graph_outputs[key] = _filter_by_mask(chunks, graph_mask)
             continue
         if key in _EDGE_OUTPUT_KEYS:
             chunks = _split_by_counts(arr, n_edge)
-            per_graph_outputs[key] = _filter_by_mask(chunks, valid_mask)
+            per_graph_outputs[key] = _filter_by_mask(chunks, graph_mask)
             continue
         if key in _GRAPH_OUTPUT_KEYS:
             arr = arr[:n_graphs]
-            per_graph_outputs[key] = _filter_by_mask(list(arr), valid_mask)
+            per_graph_outputs[key] = _filter_by_mask(list(arr), graph_mask)
             continue
 
         if arr.shape[0] >= total_nodes > 0:
             chunks = _split_by_counts(arr, n_node)
-            per_graph_outputs[key] = _filter_by_mask(chunks, valid_mask)
+            per_graph_outputs[key] = _filter_by_mask(chunks, graph_mask)
         elif arr.shape[0] >= total_edges > 0:
             chunks = _split_by_counts(arr, n_edge)
-            per_graph_outputs[key] = _filter_by_mask(chunks, valid_mask)
+            per_graph_outputs[key] = _filter_by_mask(chunks, graph_mask)
         elif arr.shape[0] >= n_graphs:
             arr = arr[:n_graphs]
-            per_graph_outputs[key] = _filter_by_mask(list(arr), valid_mask)
+            per_graph_outputs[key] = _filter_by_mask(list(arr), graph_mask)
         else:
             raise ValueError(
                 f'Output {key} has incompatible leading dimension {arr.shape[0]} '
                 f'(graphs={n_graphs}, nodes={total_nodes}, edges={total_edges}).'
             )
 
-    graph_ids = [int(val) for val in graph_ids[valid_mask]]
+    graph_ids = [int(val) for val in graph_ids[graph_mask]]
     return graph_ids, per_graph_outputs
 
 
@@ -460,7 +452,6 @@ def predict(args):
         shuffle=False,
         max_nodes=batch_max_nodes,
         max_edges=batch_max_edges,
-        drop=getattr(args, 'batch_drop', False),
         niggli_reduce=False,
         prefetch_batches=prefetch_batches,
         num_workers=effective_workers,
