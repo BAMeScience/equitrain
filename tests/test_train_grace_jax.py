@@ -95,6 +95,11 @@ def _run_training(tmp_path, config_type):
         not np.array_equal(initial.params['params'][name], value)
         for name, value in loaded.params['params'].items()
     )
+    if config_type is Grace2LConfig:
+        for i in range(2):
+            # Finite metrics and a few changed weights can hide NaN gradients
+            # that the trainer sanitizes. Both zero-initialized scales must learn.
+            assert np.any(loaded.params['params'][f'scales.{i}'] != 0)
     predictor = JaxWrapperPredictor(
         model=str(checkpoint),
         model_wrapper='grace',
@@ -106,7 +111,8 @@ def _run_training(tmp_path, config_type):
     assert len(energies) == len(forces) == 1
     assert np.isfinite(energies).all() and np.isfinite(forces).all()
     # Resume optimizer/model state for one more epoch through the real backend.
-    resumed = args_for(2)
+    resumed = args_for(1)
+    resumed.epochs_start = 2
     resumed.load_checkpoint = str(checkpoint)
     train(resumed)
     final_path = Path(args.output_dir) / 'jax_params.msgpack'

@@ -165,7 +165,10 @@ def test_jit_energy_force_stress_and_training_gradients(lmax, max_order):
 
 
 @pytest.mark.parametrize('two_layer', [False, True])
-def test_padding_isolated_atoms_and_graph_pipeline_double_precision(two_layer):
+@pytest.mark.parametrize('padding_graphs', [1, 2])
+def test_padding_isolated_atoms_and_graph_pipeline_double_precision(
+    two_layer, padding_graphs
+):
     c = config(lmax=(2, 1) if two_layer else 2)
     module = JaxGrace2L(c) if two_layer else JaxGrace1L(c)
     variables = module.init(jax.random.key(17), jnp.float64)
@@ -181,7 +184,10 @@ def test_padding_isolated_atoms_and_graph_pipeline_double_precision(two_layer):
     packed = jraph.batch_np([graph(), graph(isolated)])
     expected = apply(variables, packed)
     padded = jraph.pad_with_graphs(
-        packed, n_node=7, n_edge=int(packed.n_edge.sum()) + 5, n_graph=4
+        packed,
+        n_node=7,
+        n_edge=int(packed.n_edge.sum()) + 5,
+        n_graph=2 + padding_graphs,
     )
     actual = apply(variables, padded)
     for name, count in [('energy', 2), ('forces', 4), ('stress', 2)]:
@@ -198,6 +204,52 @@ def test_padding_isolated_atoms_and_graph_pipeline_double_precision(two_layer):
     data = graph_to_data(graph(), 2, dtype=jnp.float64)
     assert np.all(data['node_mask'])
     assert data['positions'].dtype == jnp.float64
+
+
+@pytest.mark.parametrize('two_layer', [False, True])
+@pytest.mark.parametrize('dtype', [jnp.float32, jnp.float64])
+def test_minimal_padding_preserves_raw_training_gradients(two_layer, dtype):
+    c = config(lmax=(2, 1) if two_layer else 2)
+    module = JaxGrace2L(c) if two_layer else JaxGrace1L(c)
+    variables = module.init(jax.random.key(42), dtype)
+    wrapper = GraceWrapper(
+        module=module, config=asdict(c), compute_force=True, compute_stress=True
+    )
+    apply = make_apply_fn(wrapper, 2)
+    packed = jraph.batch_np([graph(), graph()])
+    padded = jraph.pad_with_graphs(
+        packed,
+        n_node=int(packed.n_node.sum()) + 1,
+        n_edge=int(packed.n_edge.sum()) + 5,
+        n_graph=3,
+    )
+    # This is the loader's problematic layout: every graph has positive nodes,
+    # including the one dummy graph, with no trailing zero-node graphs.
+    assert np.all(padded.n_node > 0)
+
+    def loss(params, batch):
+        prediction = apply(params, batch)
+        return sum(jnp.sum(value**2) for value in prediction.values())
+
+    # Pass the graph as a dynamic argument, just as the real trainer does, and
+    # inspect gradients before the backend can replace NaNs with zeros.
+    differentiate = jax.jit(jax.value_and_grad(loss))
+    expected_loss, expected = differentiate(variables, packed)
+    actual_loss, actual = differentiate(variables, padded)
+    rtol, atol = (5e-4, 5e-5) if dtype == jnp.float32 else (2e-8, 2e-9)
+    np.testing.assert_allclose(actual_loss, expected_loss, rtol=rtol, atol=atol)
+    for name in expected['params']:
+        assert np.isfinite(actual['params'][name]).all(), name
+        np.testing.assert_allclose(
+            actual['params'][name],
+            expected['params'][name],
+            rtol=rtol,
+            atol=atol,
+            err_msg=name,
+        )
+    if two_layer:
+        for i in range(2):
+            assert np.any(actual['params'][f'scales.{i}'] != 0)
 
 
 @pytest.mark.parametrize('two_layer', [False, True])

@@ -72,6 +72,7 @@ def graph_from_configuration(
     matrix_array = lambda value: _matrix_array(value, dtype=dtype)
     vector_array = lambda value: _vector_array(value, dtype=dtype)
     globals_dict = _AttrDict(
+        graph_mask=np.ones(1, dtype=bool),
         cell=cell[None, ...],
         energy=scalar_array(config.energy),
         weight=scalar_array(config.energy_weight),
@@ -227,6 +228,7 @@ def _voigt_to_full(stress: np.ndarray | None) -> np.ndarray | None:
 def graph_to_data(
     graph: jraph.GraphsTuple, num_species: int, *, dtype=jnp.float32
 ) -> dict[str, jnp.ndarray]:
+    """Adapt graphs while preserving the explicit validity flags through padding."""
     positions = jnp.asarray(graph.nodes.positions, dtype=dtype)
     shifts = jnp.asarray(graph.edges.shifts, dtype=positions.dtype)
     cell = jnp.asarray(graph.globals.cell, dtype=positions.dtype)
@@ -236,13 +238,21 @@ def graph_to_data(
     receivers = jnp.asarray(graph.receivers, dtype=jnp.int32)
 
     n_node = jnp.asarray(graph.n_node, dtype=jnp.int32)
-    graph_mask = jraph.get_graph_padding_mask(graph)
-    all_positive = jnp.all(n_node > 0)
-    graph_mask = jnp.where(
-        all_positive,
-        jnp.ones_like(graph_mask, dtype=graph_mask.dtype),
-        graph_mask,
-    )
+    graph_mask = getattr(graph.globals, 'graph_mask', None)
+    if graph_mask is None:
+        graph_ids = getattr(graph.globals, 'graph_id', None)
+        if graph_ids is not None:
+            # Older streaming batches already identify padding with graph_id=-1.
+            graph_mask = jnp.asarray(graph_ids) >= 0
+        else:
+            # Preserve compatibility with graphs built outside Equitrain. Counts
+            # alone cannot distinguish an unpadded batch from a single dummy
+            # graph, so Equitrain graphs carry a flag that jraph pads with False.
+            graph_mask = jraph.get_graph_padding_mask(graph)
+            graph_mask = jnp.where(
+                jnp.all(n_node > 0), jnp.ones_like(graph_mask), graph_mask
+            )
+    graph_mask = jnp.asarray(graph_mask, dtype=bool)
     node_mask = jnp.repeat(
         graph_mask, graph.n_node, total_repeat_length=positions.shape[0]
     ).astype(positions.dtype)
